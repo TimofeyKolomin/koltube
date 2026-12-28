@@ -1,3 +1,19 @@
+
+// KolTube Pro 2026 v5.0 limits & helpers
+const KOLTUBE_V5_LIMITS = {
+  maxBytes: 35 * 1024 * 1024 * 1024,
+  maxShortSec: 60,
+  maxLongSec: 12 * 3600
+};
+function formatKolTubeDuration(sec) {
+  const s = Math.floor(Number(sec) || 0);
+  if (s <= 0) return '0:00';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${m}:${String(r).padStart(2, '0')}`;
+}
+
 const socket = io();
 
 let state = {
@@ -17,11 +33,11 @@ let state = {
   theaterMode: false,
   peerConnections: new Map(),
   localStream: null,
-  activeStreamId: null,
-  sysStats: null
+  activeStreamId: null
 };
 
-const VERIFIED_SVG = `<span class="verified-badge" onclick="event.stopPropagation(); openVerifiedModal()" title="Подтверждённый канал"><div style="width: 14px; height: 14px; display: inline-block; fill: currentcolor; vertical-align: middle;"><svg xmlns="http://www.w3.org/2000/svg" height="24" viewBox="0 0 24 24" width="24" focusable="false" aria-hidden="true" style="pointer-events: none; display: inherit; width: 100%; height: 100%;"><path d="M12 1C5.925 1 1 5.925 1 12s4.925 11 11 11 11-4.925 11-11S18.075 1 12 1Zm5.707 7.293a1 1 0 010 1.414L10 17.414l-3.707-3.707a1 1 0 111.414-1.414L10 14.586l6.293-6.293a1 1 0 011.414 0Z"></path></svg></div></span>`;
+// Серая галочка везде (в ленте, на канале, в KolShorts, в комментариях, в уведомлениях и в чате эфира)
+const VERIFIED_SVG = `<span class="verified-badge" onclick="event.stopPropagation(); openVerifiedModal()" title="Подтверждённый канал"><span style="width: 14px; height: 14px; display: inline-block; fill: currentcolor; vertical-align: middle;"><svg xmlns="http://www.w3.org/2000/svg" height="24" viewBox="0 0 24 24" width="24" focusable="false" aria-hidden="true" style="pointer-events: none; display: inherit; width: 100%; height: 100%;"><path d="M12 1C5.925 1 1 5.925 1 12s4.925 11 11 11 11-4.925 11-11S18.075 1 12 1Zm5.707 7.293a1 1 0 010 1.414L10 17.414l-3.707-3.707a1 1 0 111.414-1.414L10 14.586l6.293-6.293a1 1 0 011.414 0Z"></path></svg></span></span>`;
 
 function toast(msg) {
   const wrap = document.getElementById('toast-container');
@@ -61,16 +77,11 @@ async function init() {
     document.documentElement.setAttribute('data-theme', next);
     localStorage.setItem('koltube_theme', next);
   };
-  document.getElementById('menu-toggle').onclick = () => document.getElementById('sidebar').classList.toggle('collapsed');
-  document.getElementById('search-form').onsubmit = (e) => {
-    e.preventDefault();
-    state.searchQuery = document.getElementById('search-input').value.trim();
-    navigate('home');
-  };
+  const menuBtn = document.getElementById('menu-toggle');
+  if (menuBtn) menuBtn.onclick = () => document.getElementById('sidebar').classList.toggle('collapsed');
 
   try {
     const sys = await api('/api/system/status');
-    state.sysStats = sys.stats;
     document.getElementById('sys-stats').textContent = `Видео: ${sys.stats.videos} • Shorts: ${sys.stats.shorts} • Просмотров: ${sys.stats.totalViews}`;
     const bar = document.getElementById('announcement-bar');
     if (sys.settings?.announcement) {
@@ -91,6 +102,95 @@ async function init() {
   }
 
   updateHeaderUI();
+  navigate('home');
+}
+
+// ==================== ПОИСК (ПК + НИЖНЯЯ ВКЛАДКА НА ТЕЛЕФОНЕ) ====================
+
+function handleSearchSubmit(e) {
+  e.preventDefault();
+  const q = document.getElementById('search-input').value.trim();
+  renderSearchPage(q);
+}
+
+function handlePageSearchSubmit(e) {
+  e.preventDefault();
+  const q = document.getElementById('page-search-input').value.trim();
+  document.getElementById('search-input').value = q;
+  renderSearchPage(q);
+}
+
+async function renderSearchPage(q = '') {
+  state.currentRoute = 'search';
+  state.searchQuery = q;
+  updateActiveNav('search');
+  const main = document.getElementById('main-content');
+
+  main.innerHTML = `
+    <div class="card-panel">
+      <h3 style="margin-bottom:10px;">🔍 Поиск по KolTube</h3>
+      <form onsubmit="handlePageSearchSubmit(event)" style="display:flex; gap:8px;">
+        <input type="search" id="page-search-input" dir="ltr" autocomplete="off" value="${escapeHtml(q)}" placeholder="Введите название видео, KolShorts или канала..." style="margin-bottom:0; flex:1;" />
+        <button type="submit" class="primary-btn">Найти</button>
+      </form>
+    </div>
+    <div id="search-results-area"><p class="muted-text">Введите запрос выше, чтобы найти видео или каналы.</p></div>
+  `;
+
+  if (!q) {
+    setTimeout(() => document.getElementById('page-search-input')?.focus(), 50);
+    return;
+  }
+
+  const resultsArea = document.getElementById('search-results-area');
+  resultsArea.innerHTML = '<p class="muted-text">Поиск...</p>';
+
+  try {
+    const data = await api(`/api/search?q=${encodeURIComponent(q)}`);
+    const channelsHtml = data.channels.length ? `
+      <h3 style="margin:14px 0 10px;">Каналы (${data.channels.length})</h3>
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        ${data.channels.map(ch => {
+          const isSub = state.user && state.user.subscriptions.includes(ch.id);
+          return `
+            <div class="channel-search-card">
+              <div style="display:flex; align-items:center; gap:12px; cursor:pointer;" onclick="openChannel('${ch.id}')">
+                <div class="avatar">${ch.avatar ? `<img src="${ch.avatar}">` : escapeHtml(ch.channelName[0])}</div>
+                <div>
+                  <div style="font-weight:700;">${renderAuthorName(ch)}</div>
+                  <div class="muted-text">@${escapeHtml(ch.username)} • ${ch.totalSubscribers} подписчиков</div>
+                </div>
+              </div>
+              ${state.user?.id !== ch.id ? `<button class="pill-btn ${isSub ? 'secondary-btn' : 'primary-btn'}" onclick="toggleSubscribeCard(this, '${ch.id}')">${isSub ? 'Вы подписаны' : 'Подписаться'}</button>` : ''}
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : '';
+
+    const shortsHtml = data.shorts.length ? `
+      <h3 style="margin:18px 0 10px;">⚡ KolShorts (${data.shorts.length})</h3>
+      <div class="video-grid">${data.shorts.map(renderVideoCard).join('')}</div>
+    ` : '';
+
+    const videosHtml = data.videos.length ? `
+      <h3 style="margin:18px 0 10px;">🎬 Видео (${data.videos.length})</h3>
+      <div class="video-grid">${data.videos.map(renderVideoCard).join('')}</div>
+    ` : '';
+
+    const empty = !data.channels.length && !data.shorts.length && !data.videos.length;
+    resultsArea.innerHTML = empty
+      ? '<p class="muted-text">По вашему запросу ничего не найдено.</p>'
+      : channelsHtml + shortsHtml + videosHtml;
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function clearFilters() {
+  state.searchQuery = '';
+  state.selectedTag = '';
+  document.getElementById('search-input').value = '';
   navigate('home');
 }
 
@@ -125,7 +225,7 @@ function updateHeaderUI() {
     badge.classList.toggle('hidden', unread === 0);
     adminNav.classList.toggle('hidden', !state.user.isSuperAdmin);
     authControls.innerHTML = `
-      <button class="pill-btn secondary-btn" onclick="openChannel('${state.user.id}')">${escapeHtml(state.user.channelName)}</button>
+      <button class="pill-btn secondary-btn" onclick="openChannel('${state.user.id}')">${renderAuthorName(state.user)}</button>
       <button class="icon-btn" onclick="logout()" title="Выйти">🚪</button>
     `;
   } else {
@@ -162,7 +262,7 @@ async function handleLogin(e) {
       body: JSON.stringify({ username: document.getElementById('login-username').value, password: document.getElementById('login-password').value })
     });
     state.token = data.token; localStorage.setItem('koltube_token', data.token);
-    closeModal('auth-modal'); toast('Добро пожаловать в KolTube Pro!'); init();
+    closeModal('auth-modal'); toast('Добро пожаловать в KolTube Pro 2026!'); init();
   } catch (err) { toast(err.message); }
 }
 
@@ -192,7 +292,12 @@ function toggleNotifications() {
   drop.classList.toggle('hidden');
   const list = document.getElementById('notif-list');
   list.innerHTML = state.notifications.length
-    ? state.notifications.map(n => `<div class="notif-item ${n.read ? '' : 'unread'}"><strong>${escapeHtml(n.fromName)}</strong><p style="margin-top:4px;">${escapeHtml(n.text)}</p></div>`).join('')
+    ? state.notifications.map(n => `
+      <div class="notif-item ${n.read ? '' : 'unread'}">
+        <strong>${escapeHtml(n.fromName)}${n.fromVerified ? VERIFIED_SVG : ''}</strong>
+        <p style="margin-top:4px;">${escapeHtml(n.text)}</p>
+      </div>
+    `).join('')
     : '<div class="notif-item muted-text">Уведомлений нет</div>';
 }
 async function markNotificationsRead() { await api('/api/notifications/read', { method: 'POST' }); state.notifications.forEach(n => n.read = true); updateHeaderUI(); toggleNotifications(); }
@@ -220,14 +325,21 @@ async function submitReport(e) {
   closeModal('report-modal'); toast('Жалоба отправлена');
 }
 
+function updateActiveNav(route) {
+  document.querySelectorAll('.nav-item, .bottom-nav-item').forEach(el => {
+    el.classList.toggle('active', el.dataset.route === route);
+  });
+}
+
 function navigate(route, param = null) {
   cleanupWebRTC();
   state.currentRoute = route;
-  document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.route === route));
+  updateActiveNav(route);
 
   if (route === 'home') renderFeed('mixed');
   else if (route === 'trending') renderFeed('views');
   else if (route === 'shorts') renderShorts();
+  else if (route === 'search') renderSearchPage(state.searchQuery);
   else if (route === 'live') renderLiveList();
   else if (route === 'watch' && param) renderWatchVideo(param);
   else if (route === 'watch-stream' && param) renderWatchStream(param);
@@ -238,6 +350,8 @@ function navigate(route, param = null) {
   else if (route === 'admin') renderAdminPanel();
 }
 function openChannel(id) { navigate('channel', id); }
+
+// ==================== ГЛАВНАЯ ЛЕНТА ====================
 
 async function renderFeed(defaultSort = 'mixed') {
   state.sortBy = defaultSort;
@@ -253,14 +367,13 @@ async function renderFeed(defaultSort = 'mixed') {
         <option value="new" ${state.sortBy === 'new' ? 'selected' : ''}>Сначала новые</option>
       </select>
     </div>
-    ${state.searchQuery || state.selectedTag ? `<p style="margin-bottom:12px;">Фильтр: <strong>${escapeHtml(state.searchQuery || '#' + state.selectedTag)}</strong> <button class="text-btn" onclick="clearFilters()">Сбросить</button></p>` : ''}
+    ${state.selectedTag ? `<p style="margin-bottom:12px;">Тег: <strong>#${escapeHtml(state.selectedTag)}</strong> <button class="text-btn" onclick="clearFilters()">Сбросить</button></p>` : ''}
     <div id="videos-grid" class="video-grid">Загрузка...</div>
   `;
 
   const q = new URLSearchParams({
     isShort: 'false',
     category: state.selectedCategory,
-    search: state.searchQuery,
     tag: state.selectedTag,
     sort: state.sortBy
   });
@@ -270,14 +383,14 @@ async function renderFeed(defaultSort = 'mixed') {
 }
 function selectCategory(c) { state.selectedCategory = c; renderFeed(state.sortBy); }
 function changeSort(s) { state.sortBy = s; renderFeed(s); }
-function clearFilters() { state.searchQuery = ''; state.selectedTag = ''; document.getElementById('search-input').value = ''; renderFeed('mixed'); }
 
 function renderVideoCard(v) {
   const avatar = v.author?.avatar ? `<img src="${v.author.avatar}">` : escapeHtml((v.author?.channelName || 'K')[0].toUpperCase());
   const thumb = v.thumbnailUrl ? `<img src="${v.thumbnailUrl}">` : `<video src="${v.videoUrl}#t=1" preload="metadata" muted></video>`;
+  const clickAction = v.isShort ? `navigate('shorts')` : `navigate('watch', '${v.id}')`;
   return `
-    <div class="video-card" onclick="navigate('watch', '${v.id}')">
-      <div class="thumb-wrap">${thumb}</div>
+    <div class="video-card" onclick="${clickAction}">
+      <div class="thumb-wrap">${thumb}${v.isShort ? '<span class="live-badge" style="background:#7c3aed;">SHORTS</span>' : ''}</div>
       <div class="video-meta">
         <div class="avatar" onclick="event.stopPropagation(); openChannel('${v.author?.id}')">${avatar}</div>
         <div class="video-info">
@@ -290,67 +403,106 @@ function renderVideoCard(v) {
   `;
 }
 
+// ==================== ЗАГРУЗКА ВИДЕО (ИСПРАВЛЕНА) ====================
+
 function handleVideoUpload(e) {
   e.preventDefault();
+  const fileInput = document.getElementById('up-video-file');
+  if (!fileInput.files || !fileInput.files[0]) {
+    toast('Выберите видеофайл');
+    return;
+  }
+
   const fd = new FormData();
   fd.append('title', document.getElementById('up-title').value);
   fd.append('description', document.getElementById('up-desc').value);
   fd.append('tags', document.getElementById('up-tags').value);
   fd.append('category', document.getElementById('up-category').value);
   fd.append('visibility', document.getElementById('up-visibility').value);
-  fd.append('isShort', document.getElementById('up-is-short').checked);
-  fd.append('video', document.getElementById('up-video-file').files[0]);
+  fd.append('isShort', document.getElementById('up-is-short').checked ? 'true' : 'false');
+  fd.append('video', fileInput.files[0]);
+
   const thumb = document.getElementById('up-thumb-file').files[0];
   if (thumb) fd.append('thumbnail', thumb);
 
   const wrap = document.getElementById('upload-progress-wrap');
   const bar = document.getElementById('upload-progress-bar');
+  const btn = document.getElementById('upload-submit-btn');
   wrap.classList.remove('hidden');
+  btn.disabled = true;
+  btn.textContent = 'Загрузка...';
 
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/api/videos/upload');
+  xhr.open('POST', '/api/videos/upload', true);
   xhr.setRequestHeader('Authorization', `Bearer ${state.token}`);
+
   xhr.upload.onprogress = (ev) => {
-    if (ev.lengthComputable) bar.style.width = `${Math.round((ev.loaded / ev.total) * 100)}%`;
+    if (ev.lengthComputable) {
+      bar.style.width = `${Math.round((ev.loaded / ev.total) * 100)}%`;
+    }
   };
+
   xhr.onload = () => {
-    wrap.classList.add('hidden'); bar.style.width = '0%';
-    const data = JSON.parse(xhr.responseText || '{}');
-    if (xhr.status >= 400) return toast(data.error || 'Ошибка загрузки');
-    closeModal('upload-modal'); e.target.reset(); toast('Видео опубликовано!');
-    if (data.video.isShort) navigate('shorts'); else navigate('watch', data.video.id);
+    wrap.classList.add('hidden');
+    bar.style.width = '0%';
+    btn.disabled = false;
+    btn.textContent = 'Опубликовать';
+
+    let data = {};
+    try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
+    if (xhr.status >= 400) {
+      return toast(data.error || 'Ошибка загрузки видео');
+    }
+    closeModal('upload-modal');
+    e.target.reset();
+    toast('Видео успешно опубликовано!');
+    if (data.video?.isShort) navigate('shorts');
+    else if (data.video?.id) navigate('watch', data.video.id);
+    else navigate('home');
   };
+
+  xhr.onerror = () => {
+    wrap.classList.add('hidden');
+    btn.disabled = false;
+    btn.textContent = 'Опубликовать';
+    toast('Сбой сети при загрузке видео');
+  };
+
   xhr.send(fd);
 }
+
+// ==================== ПРОСМОТР ВИДЕО + КНОПКА НАКРУТКИ ДЛЯ KOLOMIN STUDIO ====================
 
 async function renderWatchVideo(videoId) {
   const main = document.getElementById('main-content');
   const [{ video }, { videos: rec }] = await Promise.all([api(`/api/videos/${videoId}`), api('/api/videos?isShort=false')]);
   const nextVideos = rec.filter(v => v.id !== video.id);
   const isSub = state.user && state.user.subscriptions.includes(video.author.id);
+  const isAdmin = state.user?.isSuperAdmin;
 
   main.innerHTML = `
     <div id="watch-wrapper" class="watch-layout ${state.theaterMode ? 'theater' : ''}">
       <div>
-        <div class="player-container"><video id="main-video-player" src="${video.videoUrl}" controls autoplay></video></div>
+        <div class="player-container"><video id="main-video-player" src="${video.videoUrl}" controls autoplay playsinline></video></div>
         <h2 style="margin-top:14px;">${escapeHtml(video.title)}</h2>
         <div class="watch-actions">
-          <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
             <div class="avatar" onclick="openChannel('${video.author.id}')">${video.author.avatar ? `<img src="${video.author.avatar}">` : escapeHtml(video.author.channelName[0])}</div>
             <div>
-              <div style="font-weight:600; cursor:pointer;" onclick="openChannel('${video.author.id}')">${renderAuthorName(video.author)}</div>
-              <div class="muted-text" id="sub-count">${video.author.subscribers.length} подписчиков</div>
+              <div style="font-weight:700; cursor:pointer;" onclick="openChannel('${video.author.id}')">${renderAuthorName(video.author)}</div>
+              <div class="muted-text" id="sub-count">${video.author.totalSubscribers} подписчиков</div>
             </div>
             ${state.user?.id !== video.author.id ? `<button id="sub-btn" class="pill-btn ${isSub ? 'secondary-btn' : 'primary-btn'}" onclick="toggleSubscribe('${video.author.id}')">${isSub ? 'Вы подписаны' : 'Подписаться'}</button>` : ''}
-            ${video.author.monetized && state.user?.id !== video.author.id ? `<button class="pill-btn secondary-btn" onclick="sponsorChannel('${video.author.id}')">💎 Спонсировать</button>` : ''}
+            ${state.user?.id !== video.author.id ? `<button class="pill-btn secondary-btn" onclick="openDonateModal('${video.author.id}', '${escapeHtml(video.author.channelName)}')">💎 Донат</button>` : ''}
           </div>
           <div class="action-pills">
-            <button class="pill-btn secondary-btn" onclick="reactVideo('${video.id}', 'like')">👍 <span id="v-likes">${video.likes.length}</span></button>
+            <button class="pill-btn secondary-btn" onclick="reactVideo('${video.id}', 'like')">👍 <span id="v-likes">${video.totalLikes}</span></button>
             <button class="pill-btn secondary-btn" onclick="reactVideo('${video.id}', 'dislike')">👎 <span id="v-dislikes">${video.dislikes.length}</span></button>
             <button class="pill-btn secondary-btn" onclick="toggleWatchLater('${video.id}')">⏱️ Позже</button>
             <button class="pill-btn secondary-btn" onclick="addToPlaylistPrompt('${video.id}')">📂 В плейлист</button>
             <button class="pill-btn secondary-btn" onclick="copyShareLink('${video.id}')">🔗 Поделиться</button>
             <button class="pill-btn secondary-btn" onclick="toggleTheater()">🖥️ Кинотеатр</button>
+            ${isAdmin ? `<button class="pill-btn boost-btn" onclick="openBoostModal('${video.author.id}', '${escapeHtml(video.author.channelName)}', ${video.author.boostedSubscribers || 0}, '${video.id}', '${escapeHtml(video.title)}', ${video.boostedLikes || 0}, ${video.views})">🚀 Накрутка</button>` : ''}
             <button class="pill-btn secondary-btn" onclick="openReportModal('video', '${video.id}', '${escapeHtml(video.title)}')">🚩</button>
           </div>
         </div>
@@ -374,6 +526,84 @@ async function renderWatchVideo(videoId) {
   loadComments(video.id, video.author.id);
 }
 
+// ==================== НАКРУТКА ДЛЯ KOLOMIN STUDIO ====================
+
+function openBoostModal(channelId, channelName, currentBoostSubs, videoId = '', videoTitle = '', currentBoostLikes = 0, currentViews = 0) {
+  if (!state.user?.isSuperAdmin) return;
+  document.getElementById('boost-channel-id').value = channelId;
+  document.getElementById('boost-video-id').value = videoId;
+  document.getElementById('boost-subs-input').value = currentBoostSubs;
+
+  const vidFields = document.getElementById('boost-video-fields');
+  if (videoId) {
+    vidFields.classList.remove('hidden');
+    document.getElementById('boost-likes-input').value = currentBoostLikes;
+    document.getElementById('boost-views-input').value = currentViews;
+    document.getElementById('boost-target-info').textContent = `Канал: ${channelName} • Видео: ${videoTitle}`;
+  } else {
+    vidFields.classList.add('hidden');
+    document.getElementById('boost-target-info').textContent = `Канал: ${channelName}`;
+  }
+  document.getElementById('boost-modal').classList.remove('hidden');
+}
+
+async function submitBoost(e) {
+  e.preventDefault();
+  const channelId = document.getElementById('boost-channel-id').value;
+  const videoId = document.getElementById('boost-video-id').value;
+  const subscribers = Number(document.getElementById('boost-subs-input').value);
+  const likes = videoId ? Number(document.getElementById('boost-likes-input').value) : undefined;
+  const views = videoId ? Number(document.getElementById('boost-views-input').value) : undefined;
+
+  try {
+    const res = await api('/api/admin/boost', {
+      method: 'POST',
+      body: JSON.stringify({ channelId, subscribers, videoId, likes, views })
+    });
+    closeModal('boost-modal');
+    toast('Накрутка успешно применена!');
+    if (res.channel && document.getElementById('sub-count')) {
+      document.getElementById('sub-count').textContent = `${res.channel.totalSubscribers} подписчиков`;
+    }
+    if (res.video && document.getElementById('v-likes')) {
+      document.getElementById('v-likes').textContent = res.video.totalLikes;
+    }
+    if (state.currentRoute === 'admin') renderAdminPanel();
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+// ==================== ДОНАТЫ ПО СЕКРЕТНОМУ ПАРОЛЮ ====================
+
+function openDonateModal(channelId, channelName) {
+  if (!requireAuth()) return;
+  document.getElementById('donate-channel-id').value = channelId;
+  document.getElementById('donate-channel-label').textContent = `Получатель: ${channelName}`;
+  document.getElementById('donate-amount').value = '100';
+  document.getElementById('donate-comment').value = '';
+  document.getElementById('donate-secret').value = '';
+  document.getElementById('donate-modal').classList.remove('hidden');
+}
+
+async function submitChannelDonate(e) {
+  e.preventDefault();
+  const channelId = document.getElementById('donate-channel-id').value;
+  const amount = Number(document.getElementById('donate-amount').value);
+  const comment = document.getElementById('donate-comment').value;
+  const secretPassword = document.getElementById('donate-secret').value;
+  try {
+    await api(`/api/channels/${channelId}/sponsor`, {
+      method: 'POST',
+      body: JSON.stringify({ amount, comment, secretPassword })
+    });
+    closeModal('donate-modal');
+    toast(`Донат ${amount} ₽ успешно отправлен!`);
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
 function filterByTag(t) { state.selectedTag = t; navigate('home'); }
 function copyShareLink(id) { navigator.clipboard?.writeText(`${location.origin}/?v=${id}`); toast('Ссылка скопирована'); }
 function toggleTheater() { state.theaterMode = !state.theaterMode; document.getElementById('watch-wrapper')?.classList.toggle('theater', state.theaterMode); }
@@ -394,7 +624,7 @@ async function addToPlaylistPrompt(videoId) {
 async function reactVideo(videoId, type) {
   if (!requireAuth()) return;
   const d = await api(`/api/videos/${videoId}/react`, { method: 'POST', body: JSON.stringify({ type }) });
-  document.getElementById('v-likes').textContent = d.likes.length;
+  document.getElementById('v-likes').textContent = d.totalLikes;
   document.getElementById('v-dislikes').textContent = d.dislikes.length;
 }
 async function toggleWatchLater(videoId) {
@@ -405,26 +635,36 @@ async function toggleWatchLater(videoId) {
 async function toggleSubscribe(channelId) {
   if (!requireAuth()) return;
   const d = await api(`/api/channels/${channelId}/subscribe`, { method: 'POST' });
+  if (d.subscribed) state.user.subscriptions.push(channelId);
+  else state.user.subscriptions = state.user.subscriptions.filter(id => id !== channelId);
   const btn = document.getElementById('sub-btn');
   if (btn) { btn.textContent = d.subscribed ? 'Вы подписаны' : 'Подписаться'; btn.className = `pill-btn ${d.subscribed ? 'secondary-btn' : 'primary-btn'}`; }
   const c = document.getElementById('sub-count');
   if (c) c.textContent = `${d.subscribersCount} подписчиков`;
 }
-async function sponsorChannel(channelId) {
+async function toggleSubscribeCard(btn, channelId) {
   if (!requireAuth()) return;
-  const amount = prompt('Сумма спонсорства (₽):', '299');
-  if (!amount) return;
-  await api(`/api/channels/${channelId}/sponsor`, { method: 'POST', body: JSON.stringify({ amount: Number(amount) }) });
-  toast(`Спасибо за спонсорство ${amount} ₽!`);
+  const d = await api(`/api/channels/${channelId}/subscribe`, { method: 'POST' });
+  if (d.subscribed) state.user.subscriptions.push(channelId);
+  else state.user.subscriptions = state.user.subscriptions.filter(id => id !== channelId);
+  btn.textContent = d.subscribed ? 'Вы подписаны' : 'Подписаться';
+  btn.className = `pill-btn ${d.subscribed ? 'secondary-btn' : 'primary-btn'}`;
 }
+
+// ==================== КОММЕНТАРИИ ====================
 
 async function loadComments(videoId, videoAuthorId, containerId = 'comments-section', sort = 'top') {
   const { comments } = await api(`/api/videos/${videoId}/comments?sort=${sort}`);
   const roots = comments.filter(c => !c.parentId);
   const replies = new Map();
-  comments.filter(c => c.parentId).forEach(r => { if (!replies.has(r.parentId)) replies.set(r.parentId, []); replies.get(r.parentId).push(r); });
+  comments.filter(c => c.parentId).forEach(r => {
+    if (!replies.has(r.parentId)) replies.set(r.parentId, []);
+    replies.get(r.parentId).push(r);
+  });
   const isAuthor = state.user && state.user.id === videoAuthorId;
   const el = document.getElementById(containerId);
+  if (!el) return;
+
   el.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center;">
       <h4>Комментарии (${comments.length})</h4>
@@ -434,27 +674,28 @@ async function loadComments(videoId, videoAuthorId, containerId = 'comments-sect
       </select>
     </div>
     <form class="comment-form" onsubmit="postComment(event,'${videoId}',null,'${videoAuthorId}','${containerId}')">
-      <input type="text" id="new-comment-${containerId}" placeholder="Оставьте комментарий..." required>
-      <button class="primary-btn">Отправить</button>
+      <input type="text" id="new-comment-${containerId}" dir="ltr" placeholder="Напишите комментарий..." required>
+      <button type="submit" class="primary-btn">Отправить</button>
     </form>
-    ${roots.map(c => renderComment(c, replies.get(c.id) || [], videoId, videoAuthorId, isAuthor, containerId)).join('')}
+    ${roots.map(c => renderComment(c, replies.get(c.id) || [], videoId, videoAuthorId, isAuthor, containerId)).join('') || '<p class="muted-text">Комментариев пока нет. Будьте первым!</p>'}
   `;
 }
 
 function renderComment(c, replies, videoId, videoAuthorId, isAuthor, containerId) {
   const canDel = state.user && (state.user.id === c.authorId || isAuthor || state.user.isSuperAdmin);
+  const likedByMe = state.user && (c.likes || []).includes(state.user.id);
   return `
     <div class="comment-item">
-      ${c.pinned ? `<div class="muted-text">📌 Закреплено автором</div>` : ''}
-      <div style="font-weight:600; font-size:13px;" onclick="openChannel('${c.authorId}')">${renderAuthorName(c.author)}</div>
-      <p style="margin-top:4px; font-size:14px;">${escapeHtml(c.text)}</p>
+      ${c.pinned ? `<div class="muted-text" style="margin-bottom:4px;">📌 Закреплено автором</div>` : ''}
+      <div style="font-weight:700; font-size:13px; cursor:pointer;" onclick="openChannel('${c.authorId}')">${renderAuthorName(c.author)}</div>
+      <p style="margin-top:4px; font-size:14px; line-height:1.45;">${escapeHtml(c.text)}</p>
       <div class="comment-controls">
-        <button onclick="commentAction('${c.id}','like','${videoId}','${videoAuthorId}','${containerId}')">👍 ${c.likes.length}</button>
+        <button style="${likedByMe ? 'color:var(--blue); font-weight:700;' : ''}" onclick="commentAction('${c.id}','like','${videoId}','${videoAuthorId}','${containerId}')">👍 ${c.likes.length}</button>
         <button onclick="commentAction('${c.id}','dislike','${videoId}','${videoAuthorId}','${containerId}')">👎 ${c.dislikes.length}</button>
-        ${c.heartedByAuthor ? `<span>❤️ От автора</span>` : ''}
+        ${c.heartedByAuthor ? `<span style="color:#ff1e42; font-weight:600;">❤️ От автора</span>` : ''}
         ${isAuthor ? `<button onclick="commentAction('${c.id}','heart','${videoId}','${videoAuthorId}','${containerId}')">🤍 Лайк автора</button>` : ''}
         ${isAuthor && !c.parentId ? `<button onclick="commentAction('${c.id}','pin','${videoId}','${videoAuthorId}','${containerId}')">📌 Закрепить</button>` : ''}
-        ${!c.parentId ? `<button onclick="replyBox('${c.id}','${videoId}','${videoAuthorId}','${containerId}')">Ответить</button>` : ''}
+        <button onclick="replyBox('${c.id}','${videoId}','${videoAuthorId}','${containerId}')">💬 Ответить</button>
         ${canDel ? `<button onclick="commentAction('${c.id}','delete','${videoId}','${videoAuthorId}','${containerId}')">🗑️</button>` : ''}
       </div>
       <div id="reply-${c.id}"></div>
@@ -462,45 +703,68 @@ function renderComment(c, replies, videoId, videoAuthorId, isAuthor, containerId
     </div>
   `;
 }
+
 function replyBox(pid, vid, aid, cid) {
   if (!requireAuth()) return;
-  document.getElementById(`reply-${pid}`).innerHTML = `<form class="comment-form" onsubmit="postComment(event,'${vid}','${pid}','${aid}','${cid}')"><input id="ri-${pid}" placeholder="Ответ..." required><button class="secondary-btn">OK</button></form>`;
+  const box = document.getElementById(`reply-${pid}`);
+  box.innerHTML = `
+    <form class="comment-form" style="margin-top:8px;" onsubmit="postComment(event,'${vid}','${pid}','${aid}','${cid}')">
+      <input id="ri-${pid}" dir="ltr" placeholder="Напишите ответ..." required>
+      <button type="submit" class="primary-btn">Ответить</button>
+    </form>
+  `;
+  document.getElementById(`ri-${pid}`).focus();
 }
+
 async function postComment(e, vid, pid, aid, cid) {
-  e.preventDefault(); if (!requireAuth()) return;
+  e.preventDefault();
+  if (!requireAuth()) return;
   const inp = pid ? document.getElementById(`ri-${pid}`) : document.getElementById(`new-comment-${cid}`);
-  await api(`/api/videos/${vid}/comments`, { method: 'POST', body: JSON.stringify({ text: inp.value, parentId: pid }) });
+  await api(`/api/videos/${vid}/comments`, {
+    method: 'POST',
+    body: JSON.stringify({ text: inp.value, parentId: pid })
+  });
   loadComments(vid, aid, cid);
 }
+
 async function commentAction(id, action, vid, aid, cid) {
   if (!requireAuth()) return;
   await api(`/api/comments/${id}/action`, { method: 'POST', body: JSON.stringify({ action }) });
   loadComments(vid, aid, cid);
 }
 
-// KolShorts
+// ==================== KOLSHORTS (ЛАЙК, КОММЕНТАРИИ, ПОДПИСАТЬСЯ, ГАЛОЧКА) ====================
+
 async function renderShorts() {
   const { videos } = await api('/api/videos?isShort=true');
   state.shortsList = videos; state.currentShortIndex = 0;
   if (!videos.length) { document.getElementById('main-content').innerHTML = '<p class="muted-text">KolShorts пока нет.</p>'; return; }
   renderCurrentShort();
 }
+
 function renderCurrentShort() {
   const v = state.shortsList[state.currentShortIndex];
   api(`/api/videos/${v.id}`).catch(() => {});
+  const isSub = state.user && state.user.subscriptions.includes(v.author.id);
+  const isAdmin = state.user?.isSuperAdmin;
+
   const main = document.getElementById('main-content');
   main.innerHTML = `
     <div id="shorts-viewport" class="shorts-container">
       <div class="short-card">
         <video src="${v.videoUrl}" autoplay loop playsinline onclick="this.paused ? this.play() : this.pause()"></video>
         <div class="short-overlay-info">
-          <strong onclick="openChannel('${v.author.id}')">${renderAuthorName(v.author)}</strong>
-          <p style="margin-top:6px;">${escapeHtml(v.title)}</p>
+          <div class="short-author-row">
+            <span style="font-weight:700; cursor:pointer; font-size:15px;" onclick="openChannel('${v.author.id}')">${renderAuthorName(v.author)}</span>
+            ${state.user?.id !== v.author.id ? `<button id="short-sub-btn" class="short-sub-btn ${isSub ? 'subscribed' : ''}" onclick="toggleShortSubscribe('${v.author.id}')">${isSub ? 'Вы подписаны' : 'Подписаться'}</button>` : ''}
+          </div>
+          <p style="font-size:14px;">${escapeHtml(v.title)}</p>
         </div>
         <div class="short-side-actions">
-          <button class="short-action-btn" onclick="shortReact('${v.id}','like')">👍<span>${v.likes.length}</span></button>
+          <button class="short-action-btn" onclick="shortReact('${v.id}','like')">👍<span>${v.totalLikes}</span></button>
           <button class="short-action-btn" onclick="shortReact('${v.id}','dislike')">👎<span>${v.dislikes.length}</span></button>
           <button class="short-action-btn" onclick="toggleShortComments('${v.id}','${v.author.id}')">💬<span>Чат</span></button>
+          ${isAdmin ? `<button class="short-action-btn" style="background:rgba(124,58,237,0.85);" onclick="openBoostModal('${v.author.id}', '${escapeHtml(v.author.channelName)}', ${v.author.boostedSubscribers || 0}, '${v.id}', '${escapeHtml(v.title)}', ${v.boostedLikes || 0}, ${v.views})">🚀<span>Буст</span></button>` : ''}
           <button class="short-action-btn" onclick="stepShort(-1)">⬆️</button>
           <button class="short-action-btn" onclick="stepShort(1)">⬇️</button>
         </div>
@@ -515,21 +779,46 @@ function renderCurrentShort() {
   vp.ontouchstart = e => sy = e.touches[0].clientY;
   vp.ontouchend = e => { const d = sy - e.changedTouches[0].clientY; if (Math.abs(d) > 50) stepShort(d > 0 ? 1 : -1); };
 }
-function stepShort(dir) { state.currentShortIndex = (state.currentShortIndex + dir + state.shortsList.length) % state.shortsList.length; renderCurrentShort(); }
-async function shortReact(id, type) { if (!requireAuth()) return; const d = await api(`/api/videos/${id}/react`, { method: 'POST', body: JSON.stringify({ type }) }); state.shortsList[state.currentShortIndex].likes = d.likes; state.shortsList[state.currentShortIndex].dislikes = d.dislikes; renderCurrentShort(); }
-function toggleShortComments(vid, aid) {
-  const dr = document.getElementById('shorts-comments-drawer'); dr.classList.toggle('hidden');
-  if (!dr.classList.contains('hidden')) { dr.innerHTML = `<button class="modal-close" onclick="this.parentElement.classList.add('hidden')">✕</button><div id="scb"></div>`; loadComments(vid, aid, 'scb'); }
+
+async function toggleShortSubscribe(channelId) {
+  if (!requireAuth()) return;
+  const d = await api(`/api/channels/${channelId}/subscribe`, { method: 'POST' });
+  if (d.subscribed) state.user.subscriptions.push(channelId);
+  else state.user.subscriptions = state.user.subscriptions.filter(id => id !== channelId);
+  const btn = document.getElementById('short-sub-btn');
+  if (btn) {
+    btn.textContent = d.subscribed ? 'Вы подписаны' : 'Подписаться';
+    btn.classList.toggle('subscribed', d.subscribed);
+  }
 }
 
-// Стримы + WebRTC
+function stepShort(dir) { state.currentShortIndex = (state.currentShortIndex + dir + state.shortsList.length) % state.shortsList.length; renderCurrentShort(); }
+async function shortReact(id, type) {
+  if (!requireAuth()) return;
+  const d = await api(`/api/videos/${id}/react`, { method: 'POST', body: JSON.stringify({ type }) });
+  state.shortsList[state.currentShortIndex].likes = d.likes;
+  state.shortsList[state.currentShortIndex].totalLikes = d.totalLikes;
+  state.shortsList[state.currentShortIndex].dislikes = d.dislikes;
+  renderCurrentShort();
+}
+function toggleShortComments(vid, aid) {
+  const dr = document.getElementById('shorts-comments-drawer'); dr.classList.toggle('hidden');
+  if (!dr.classList.contains('hidden')) {
+    dr.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;"><strong>Комментарии KolShorts</strong><button class="secondary-btn" onclick="document.getElementById('shorts-comments-drawer').classList.add('hidden')">✕</button></div><div id="scb"></div>`;
+    loadComments(vid, aid, 'scb');
+  }
+}
+
+// ==================== СТРИМЫ И ЧАТ С ДОНАТАМИ ПО СЕКРЕТНОМУ ПАРОЛЮ ====================
+
 async function renderLiveList() {
   const { streams } = await api('/api/streams');
   document.getElementById('main-content').innerHTML = `
     <div class="toolbar-row"><h2>📡 Прямые эфиры</h2><button class="primary-btn danger-bg" onclick="openUploadModal(); switchUploadTab('stream')">🔴 Начать эфир</button></div>
-    <div class="video-grid">${streams.map(s => `<div class="video-card" onclick="navigate('watch-stream','${s.id}')"><div class="thumb-wrap" style="display:flex;align-items:center;justify-content:center;background:#1c1c1c;"><span style="font-size:40px;">📡</span><span class="live-badge">LIVE • ${s.viewers}</span></div><div class="video-info"><h4>${escapeHtml(s.title)}</h4><div class="muted-text">${renderAuthorName(s.author)}</div></div></div>`).join('') || '<p class="muted-text">Нет активных эфиров.</p>'}</div>
+    <div class="video-grid">${streams.map(s => `<div class="video-card" onclick="navigate('watch-stream','${s.id}')"><div class="thumb-wrap" style="display:flex;align-items:center;justify-content:center;background:#151924;"><span style="font-size:40px;">📡</span><span class="live-badge">LIVE • ${s.viewers}</span></div><div class="video-info"><h4>${escapeHtml(s.title)}</h4><div class="muted-text">${renderAuthorName(s.author)}</div></div></div>`).join('') || '<p class="muted-text">Нет активных эфиров.</p>'}</div>
   `;
 }
+
 async function handleStartStream(e) {
   e.preventDefault();
   const src = document.getElementById('stream-source').value;
@@ -540,21 +829,89 @@ async function handleStartStream(e) {
   document.getElementById('broadcaster-video').srcObject = media;
   socket.emit('broadcaster-join', { streamId: stream.id }); setupChat(stream.id);
 }
+
 async function stopBroadcast(id) { await api(`/api/streams/${id}/stop`, { method: 'POST' }); cleanupWebRTC(); navigate('live'); }
+
 async function renderWatchStream(id) {
   const { streams } = await api('/api/streams'); const s = streams.find(x => x.id === id);
   if (!s) return navigate('live');
-  document.getElementById('main-content').innerHTML = `<div class="stream-layout"><div><div class="player-container"><video id="watcher-video" autoplay playsinline controls></video></div><div class="watch-actions"><h3>🔴 ${escapeHtml(s.title)} (<span id="live-viewer-count">1</span>)</h3><button class="pill-btn secondary-btn" onclick="openReportModal('stream','${s.id}','${escapeHtml(s.title)}')">🚩</button></div></div>${chatHtml(s.id)}</div>`;
+  document.getElementById('main-content').innerHTML = `<div class="stream-layout"><div><div class="player-container"><video id="watcher-video" autoplay playsinline controls></video></div><div class="watch-actions"><div><h3>🔴 ${escapeHtml(s.title)} (<span id="live-viewer-count">1</span>)</h3><div class="muted-text" style="margin-top:4px;">Автор: ${renderAuthorName(s.author)}</div></div><button class="pill-btn secondary-btn" onclick="openReportModal('stream','${s.id}','${escapeHtml(s.title)}')">🚩</button></div></div>${chatHtml(s.id)}</div>`;
   socket.emit('watcher-join', { streamId: id }); setupChat(id);
 }
-function chatHtml(id) { return `<div class="chat-box"><div style="padding:12px;border-bottom:1px solid var(--border);font-weight:600;">💬 Чат эфира</div><div id="chat-messages" class="chat-messages"></div><form class="chat-input-area" onsubmit="sendChat(event,'${id}')"><div class="chat-input-row"><input id="chat-text" placeholder="Сообщение..." required><button class="primary-btn">➤</button></div><div class="chat-input-row"><input type="number" id="chat-donate" placeholder="Донат ₽" min="10"></div></form></div>`; }
+
+function chatHtml(id) {
+  return `
+    <div class="chat-box">
+      <div style="padding:12px;border-bottom:1px solid var(--border);font-weight:700;">💬 Чат прямого эфира</div>
+      <div id="chat-messages" class="chat-messages"></div>
+      <form class="chat-input-area" onsubmit="sendChat(event,'${id}')">
+        <div class="chat-input-row">
+          <input id="chat-text" dir="ltr" placeholder="Сообщение или комментарий к донату...">
+          <button type="submit" class="primary-btn">➤</button>
+        </div>
+        <div class="chat-input-row">
+          <input type="number" id="chat-donate" dir="ltr" placeholder="Сумма доната ₽" min="10">
+          <input type="password" id="chat-donate-secret" dir="ltr" placeholder="Секретный пароль">
+        </div>
+      </form>
+    </div>
+  `;
+}
+
 function setupChat(id) {
-  socket.off('stream-chat-message'); socket.off('viewer-count'); socket.off('stream-ended');
-  socket.on('stream-chat-message', m => { const b = document.getElementById('chat-messages'); if (!b) return; const d = document.createElement('div'); d.className = `chat-msg ${m.donateAmount > 0 ? 'donate' : ''}`; d.innerHTML = `<strong>${renderAuthorName(m.user)}</strong>${m.donateAmount > 0 ? ` — ДОНАТ ${m.donateAmount} ₽!` : ''}<br>${escapeHtml(m.text)}`; b.appendChild(d); b.scrollTop = b.scrollHeight; });
+  socket.off('stream-chat-message');
+  socket.off('viewer-count');
+  socket.off('stream-ended');
+  socket.off('chat-error');
+
+  socket.on('chat-error', ({ error }) => toast(error));
+
+  socket.on('stream-chat-message', m => {
+    const b = document.getElementById('chat-messages');
+    if (!b) return;
+    const d = document.createElement('div');
+    d.className = `chat-msg ${m.donateAmount > 0 ? 'donate' : ''}`;
+    const authorWithBadge = renderAuthorName(m.user);
+    if (m.donateAmount > 0) {
+      d.innerHTML = `💎 <strong>${authorWithBadge}</strong> отправил донат <strong>${m.donateAmount} ₽</strong>!${m.text ? `<br>${escapeHtml(m.text)}` : ''}`;
+    } else {
+      d.innerHTML = `<strong>${authorWithBadge}:</strong> ${escapeHtml(m.text)}`;
+    }
+    b.appendChild(d);
+    b.scrollTop = b.scrollHeight;
+  });
+
   socket.on('viewer-count', ({ count }) => { const el = document.getElementById('live-viewer-count'); if (el) el.textContent = count; });
   socket.on('stream-ended', () => { toast('Эфир завершён'); cleanupWebRTC(); navigate('live'); });
 }
-function sendChat(e, id) { e.preventDefault(); if (!requireAuth()) return; const t = document.getElementById('chat-text'), dn = document.getElementById('chat-donate'); socket.emit('stream-chat-message', { streamId: id, user: state.user, text: t.value, donateAmount: Number(dn.value) || 0 }); t.value = ''; dn.value = ''; }
+
+function sendChat(e, id) {
+  e.preventDefault();
+  if (!requireAuth()) return;
+  const t = document.getElementById('chat-text');
+  const dn = document.getElementById('chat-donate');
+  const sec = document.getElementById('chat-donate-secret');
+  const amount = Number(dn.value) || 0;
+  if (amount === 0 && !t.value.trim()) {
+    toast('Введите сообщение или сумму доната');
+    return;
+  }
+  if (amount > 0 && !sec.value.trim()) {
+    toast('Введите секретный пароль для отправки доната');
+    sec.focus();
+    return;
+  }
+  socket.emit('stream-chat-message', {
+    streamId: id,
+    token: state.token,
+    text: t.value,
+    donateAmount: amount,
+    donateSecret: sec.value
+  });
+  t.value = '';
+  dn.value = '';
+  sec.value = '';
+}
 
 const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 socket.on('watcher-connected', async ({ watcherId }) => { if (!state.localStream) return; const pc = new RTCPeerConnection(rtcConfig); state.peerConnections.set(watcherId, pc); state.localStream.getTracks().forEach(t => pc.addTrack(t, state.localStream)); pc.onicecandidate = e => e.candidate && socket.emit('webrtc-ice', { targetId: watcherId, candidate: e.candidate }); const o = await pc.createOffer(); await pc.setLocalDescription(o); socket.emit('webrtc-offer', { targetId: watcherId, sdp: pc.localDescription }); });
@@ -564,19 +921,32 @@ socket.on('webrtc-ice', async ({ senderId, candidate }) => { const pc = state.pe
 socket.on('watcher-disconnected', ({ watcherId }) => { state.peerConnections.get(watcherId)?.close(); state.peerConnections.delete(watcherId); });
 function cleanupWebRTC() { state.peerConnections.forEach(pc => pc.close()); state.peerConnections.clear(); state.localStream?.getTracks().forEach(t => t.stop()); state.localStream = null; }
 
-// Канал, Библиотека, Плейлисты
+// ==================== КАНАЛ, БИБЛИОТЕКА, ПЛЕЙЛИСТЫ ====================
+
 async function renderChannel(id) {
-  const { channel, videos, totalViews } = await api(`/api/channels/${id}`);
+  const { channel, videos, shorts, totalViews } = await api(`/api/channels/${id}`);
+  const isSub = state.user && state.user.subscriptions.includes(channel.id);
+  const isAdmin = state.user?.isSuperAdmin;
   document.getElementById('main-content').innerHTML = `
     ${channel.banner ? `<img src="${channel.banner}" class="channel-banner">` : '<div class="channel-banner"></div>'}
     <div class="toolbar-row">
       <div style="display:flex;gap:14px;align-items:center;">
         <div class="avatar" style="width:68px;height:68px;font-size:26px;">${channel.avatar ? `<img src="${channel.avatar}">` : escapeHtml(channel.channelName[0])}</div>
-        <div><h2>${renderAuthorName(channel)}</h2><p class="muted-text">@${escapeHtml(channel.username)} • ${channel.subscribers.length} подписчиков • ${totalViews} просмотров</p><p style="margin-top:4px;">${escapeHtml(channel.description || '')}</p></div>
+        <div>
+          <h2>${renderAuthorName(channel)}</h2>
+          <p class="muted-text">@${escapeHtml(channel.username)} • <span id="sub-count">${channel.totalSubscribers} подписчиков</span> • ${totalViews} просмотров</p>
+          <p style="margin-top:4px;">${escapeHtml(channel.description || '')}</p>
+        </div>
       </div>
-      ${state.user?.id !== channel.id ? `<button class="pill-btn primary-btn" onclick="toggleSubscribe('${channel.id}')">Подписаться</button>` : ''}
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        ${state.user?.id !== channel.id ? `<button id="sub-btn" class="pill-btn ${isSub ? 'secondary-btn' : 'primary-btn'}" onclick="toggleSubscribe('${channel.id}')">${isSub ? 'Вы подписаны' : 'Подписаться'}</button>` : ''}
+        ${state.user?.id !== channel.id ? `<button class="pill-btn secondary-btn" onclick="openDonateModal('${channel.id}', '${escapeHtml(channel.channelName)}')">💎 Донат</button>` : ''}
+        ${isAdmin ? `<button class="pill-btn boost-btn" onclick="openBoostModal('${channel.id}', '${escapeHtml(channel.channelName)}', ${channel.boostedSubscribers || 0})">🚀 Накрутка</button>` : ''}
+      </div>
     </div>
-    <div class="video-grid">${videos.map(v => renderVideoCard({ ...v, author: channel })).join('')}</div>
+    ${shorts.length ? `<h3 style="margin:14px 0 10px;">⚡ KolShorts канала</h3><div class="video-grid" style="margin-bottom:20px;">${shorts.map(v => renderVideoCard({ ...v, author: channel })).join('')}</div>` : ''}
+    <h3 style="margin:14px 0 10px;">🎬 Видео канала</h3>
+    <div class="video-grid">${videos.map(v => renderVideoCard({ ...v, author: channel })).join('') || '<p class="muted-text">Видео пока нет.</p>'}</div>
   `;
 }
 
@@ -597,19 +967,20 @@ async function renderPlaylists() {
 }
 async function createPlaylist() { const name = prompt('Название плейлиста:'); if (!name) return; await api('/api/playlists', { method: 'POST', body: JSON.stringify({ name }) }); renderPlaylists(); }
 
-// Студия и Выплаты
+// ==================== СТУДИЯ И АДМИН-ПАНЕЛЬ KOLOMIN STUDIO ====================
+
 async function renderStudio() {
   if (!requireAuth()) return;
-  const me = await api('/api/auth/me'); state.user = me.user; state.payouts = me.payouts || [];
+  const me = await api('/api/auth/me'); state.user = me.user;
   const u = state.user;
   const lib = await api('/api/library');
   const totalViews = lib.myVideos.reduce((s, v) => s + v.views, 0);
 
   document.getElementById('main-content').innerHTML = `
-    <h2 style="margin-bottom:14px;">🎬 Творческая студия KolTube Pro</h2>
+    <h2 style="margin-bottom:14px;">🎬 Творческая студия • ${renderAuthorName(u)}</h2>
     <div class="kpi-grid">
       <div class="kpi-card"><div class="muted-text">Баланс</div><div class="kpi-val">${u.balance.toFixed(2)} ₽</div></div>
-      <div class="kpi-card"><div class="muted-text">Подписчики</div><div class="kpi-val">${u.subscribers.length}</div></div>
+      <div class="kpi-card"><div class="muted-text">Подписчики</div><div class="kpi-val">${u.totalSubscribers}</div></div>
       <div class="kpi-card"><div class="muted-text">Моих видео</div><div class="kpi-val">${lib.myVideos.length}</div></div>
       <div class="kpi-card"><div class="muted-text">Просмотры</div><div class="kpi-val">${totalViews}</div></div>
     </div>
@@ -624,14 +995,14 @@ async function renderStudio() {
     <div class="card-panel">
       <h3>✏️ Профиль канала</h3>
       <form onsubmit="updateProfile(event)">
-        <input id="edit-channel-name" value="${escapeHtml(u.channelName)}" required>
-        <textarea id="edit-channel-desc" rows="2">${escapeHtml(u.description)}</textarea>
+        <input id="edit-channel-name" dir="ltr" value="${escapeHtml(u.channelName)}" required>
+        <textarea id="edit-channel-desc" dir="ltr" rows="2">${escapeHtml(u.description)}</textarea>
         <label class="file-label">Аватарка: <input type="file" id="edit-avatar" accept="image/*"></label>
         <label class="file-label">Шапка: <input type="file" id="edit-banner" accept="image/*"></label>
         <button class="primary-btn">Сохранить</button>
       </form>
     </div>
-    ${!u.verified ? `<div class="card-panel"><h3>✔️ Заявка на верификацию</h3><form onsubmit="applyVer(event)"><input id="vf" placeholder="Имя / бренд" required><input id="vc" placeholder="Контакт" required><textarea id="vl" placeholder="Ссылки" required></textarea><button class="primary-btn">Отправить</button></form></div>` : ''}
+    ${!u.verified ? `<div class="card-panel"><h3>✔️ Заявка на верификацию</h3><form onsubmit="applyVer(event)"><input id="vf" dir="ltr" placeholder="Имя / бренд" required><input id="vc" dir="ltr" placeholder="Контакт" required><textarea id="vl" dir="ltr" placeholder="Ссылки" required></textarea><button class="primary-btn">Отправить</button></form></div>` : ''}
   `;
 }
 async function toggleMonetization() { await api('/api/studio/monetization', { method: 'POST' }); toast('Статус монетизации обновлён'); renderStudio(); }
@@ -651,18 +1022,43 @@ async function updateProfile(e) {
 }
 async function applyVer(e) { e.preventDefault(); await api('/api/verification/apply', { method: 'POST', body: JSON.stringify({ fullName: vf.value, contact: vc.value, links: vl.value }) }); toast('Заявка отправлена'); }
 
-// Супер-Админ
 async function renderAdminPanel() {
   if (!state.user?.isSuperAdmin) return navigate('home');
   const d = await api('/api/admin/dashboard');
   const sup = d.supportUser;
   document.getElementById('main-content').innerHTML = `
     <h2 style="margin-bottom:14px;">🛡️ Админ-панель Kolomin Studio</h2>
+
+    <div class="card-panel">
+      <h3>🚀 Быстрая накрутка подписчиков и лайков</h3>
+      <form onsubmit="adminQuickBoost(event)" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:10px; margin-top:10px;">
+        <div>
+          <label class="muted-text">Канал:</label>
+          <select id="adm-boost-ch">${d.users.map(u => `<option value="${u.id}">${escapeHtml(u.channelName)} (@${escapeHtml(u.username)})</option>`).join('')}</select>
+        </div>
+        <div>
+          <label class="muted-text">Накрутить подписчиков:</label>
+          <input type="number" id="adm-boost-subs" dir="ltr" min="0" placeholder="Например: 10000">
+        </div>
+        <div>
+          <label class="muted-text">Видео / KolShorts (необязательно):</label>
+          <select id="adm-boost-vid"><option value="">— Не выбирать —</option>${d.videos.map(v => `<option value="${v.id}">${escapeHtml(v.title)} (${v.totalLikes} 👍)</option>`).join('')}</select>
+        </div>
+        <div>
+          <label class="muted-text">Накрутить лайков видео:</label>
+          <input type="number" id="adm-boost-likes" dir="ltr" min="0" placeholder="Например: 5000">
+        </div>
+        <div style="display:flex; align-items:flex-end;">
+          <button type="submit" class="primary-btn boost-btn full-width">Применить накрутку</button>
+        </div>
+      </form>
+    </div>
+
     <div class="card-panel">
       <h3>⚙️ Глобальные настройки</h3>
       <form onsubmit="saveAdminSettings(event)">
-        <input id="adm-ann" value="${escapeHtml(d.settings.announcement || '')}" placeholder="Объявление в шапке">
-        <input type="number" step="0.01" id="adm-cpm" value="${d.settings.cpmRate || 0.15}" placeholder="Ставка за просмотр ₽">
+        <input id="adm-ann" dir="ltr" value="${escapeHtml(d.settings.announcement || '')}" placeholder="Объявление в шапке">
+        <input type="number" step="0.01" id="adm-cpm" dir="ltr" value="${d.settings.cpmRate || 0.15}" placeholder="Ставка за просмотр ₽">
         <label class="checkbox-label"><input type="checkbox" id="adm-reg" ${d.settings.allowRegistration ? 'checked' : ''}> Разрешить регистрацию</label>
         <button class="primary-btn">Сохранить настройки</button>
       </form>
@@ -670,8 +1066,8 @@ async function renderAdminPanel() {
     <div class="card-panel">
       <h3>🎧 Аккаунт Поддержка KolTube</h3>
       <form onsubmit="updateSupport(event)">
-        <input id="sup-name" value="${escapeHtml(sup?.channelName || '')}" required>
-        <input id="sup-user" value="${escapeHtml(sup?.username || '')}" required>
+        <input id="sup-name" dir="ltr" value="${escapeHtml(sup?.channelName || '')}" required>
+        <input id="sup-user" dir="ltr" value="${escapeHtml(sup?.username || '')}" required>
         <label class="file-label">Аватарка: <input type="file" id="sup-avatar" accept="image/*"></label>
         <button class="primary-btn">Обновить</button>
       </form>
@@ -686,13 +1082,27 @@ async function renderAdminPanel() {
     </div>
     <div class="card-panel">
       <h3>👥 Пользователи</h3>
-      <table class="data-table"><tbody>${d.users.map(u => `<tr><td>${renderAuthorName(u)}</td><td>@${escapeHtml(u.username)}</td><td>${u.balance.toFixed(2)} ₽</td><td><button class="secondary-btn" onclick="usrAct('${u.id}','toggleVerify')">Галочка</button> <button class="secondary-btn" onclick="usrAct('${u.id}','addBalance')">+100₽</button> ${!u.isSuperAdmin ? `<button class="danger-bg pill-btn" onclick="usrAct('${u.id}','toggleBan')">${u.banned ? 'Разбан' : 'Бан'}</button>` : ''}</td></tr>`).join('')}</tbody></table>
-    </div>
-    <div class="card-panel">
-      <h3>📜 Журнал аудита</h3>
-      <table class="data-table"><tbody>${d.auditLogs.slice(0, 20).map(l => `<tr><td>${escapeHtml(l.action)}</td><td>${escapeHtml(l.details)}</td><td>${new Date(l.createdAt).toLocaleString()}</td></tr>`).join('')}</tbody></table>
+      <table class="data-table"><tbody>${d.users.map(u => `<tr><td>${renderAuthorName(u)}</td><td>@${escapeHtml(u.username)}</td><td>${u.totalSubscribers} подп. • ${u.balance.toFixed(0)} ₽</td><td><button class="boost-btn pill-btn" onclick="openBoostModal('${u.id}','${escapeHtml(u.channelName)}',${u.boostedSubscribers || 0})">🚀</button> <button class="secondary-btn" onclick="usrAct('${u.id}','toggleVerify')">Галочка</button> <button class="secondary-btn" onclick="usrAct('${u.id}','addBalance')">+100₽</button> ${!u.isSuperAdmin ? `<button class="danger-bg pill-btn" onclick="usrAct('${u.id}','toggleBan')">${u.banned ? 'Разбан' : 'Бан'}</button>` : ''}</td></tr>`).join('')}</tbody></table>
     </div>
   `;
+}
+async function adminQuickBoost(e) {
+  e.preventDefault();
+  const channelId = document.getElementById('adm-boost-ch').value;
+  const subsVal = document.getElementById('adm-boost-subs').value;
+  const videoId = document.getElementById('adm-boost-vid').value;
+  const likesVal = document.getElementById('adm-boost-likes').value;
+  await api('/api/admin/boost', {
+    method: 'POST',
+    body: JSON.stringify({
+      channelId,
+      subscribers: subsVal !== '' ? Number(subsVal) : undefined,
+      videoId: videoId || undefined,
+      likes: likesVal !== '' ? Number(likesVal) : undefined
+    })
+  });
+  toast('Накрутка применена!');
+  renderAdminPanel();
 }
 async function saveAdminSettings(e) { e.preventDefault(); await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ announcement: document.getElementById('adm-ann').value, cpmRate: Number(document.getElementById('adm-cpm').value), allowRegistration: document.getElementById('adm-reg').checked }) }); toast('Настройки сохранены'); }
 async function updateSupport(e) { e.preventDefault(); const fd = new FormData(); fd.append('channelName', document.getElementById('sup-name').value); fd.append('username', document.getElementById('sup-user').value); if (document.getElementById('sup-avatar').files[0]) fd.append('avatar', document.getElementById('sup-avatar').files[0]); await api('/api/admin/support-account', { method: 'POST', body: fd }); toast('Поддержка обновлена'); }
