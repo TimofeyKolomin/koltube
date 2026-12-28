@@ -1,7 +1,7 @@
 {
-  "name": "koltube-pro",
-  "version": "2.0.0",
-  "description": "KolTube Pro video hosting service by Kolomin Studio (150 improvements)",
+  "name": "koltube-pro-2026",
+  "version": "5.0.0",
+  "description": "KolTube Pro 2026 v5.0 by Kolomin Studio (35GB limit, 1m Shorts, 12h long videos)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
