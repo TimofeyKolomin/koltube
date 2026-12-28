@@ -10,10 +10,10 @@ const { v4: uuidv4 } = require('uuid');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { maxHttpBufferSize: 5e6 });
+const io = new Server(server, { maxHttpBufferSize: 10e6 });
 
 const PORT = process.env.PORT || 3000;
-const JWT_SECRET = process.env.JWT_SECRET || 'koltube_kolomin_studio_v3_2026_secret';
+const JWT_SECRET = process.env.JWT_SECRET || 'koltube_kolomin_studio_v5_2026_secret';
 const DONATE_SECRET_KEY = 'donate2014'; // Секретный пароль для донатов
 const DB_FILE = path.join(__dirname, 'db.json');
 const DB_BACKUP_DIR = path.join(__dirname, 'backups');
@@ -31,7 +31,7 @@ app.use((req, res, next) => {
 });
 
 const rateMap = new Map();
-function rateLimit(maxPerMin = 300) {
+function rateLimit(maxPerMin = 400) {
   return (req, res, next) => {
     const ip = req.ip || 'local';
     const now = Date.now();
@@ -49,31 +49,66 @@ function rateLimit(maxPerMin = 300) {
   };
 }
 
-app.use(rateLimit(350));
-app.use(express.json({ limit: '2mb' }));
+app.use(rateLimit(450));
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+app.get('/uploads/:filename', (req, res, next) => {
+  const safeName = path.basename(req.params.filename);
+  const filePath = path.join(UPLOADS_DIR, safeName);
+  if (!fs.existsSync(filePath)) return next();
+  const stat = fs.statSync(filePath);
+  const fileSize = stat.size;
+  const range = req.headers.range;
+  const ext = path.extname(safeName).toLowerCase();
+  if (range && ALLOWED_VIDEO.has(ext)) {
+    const parts = range.replace(/bytes=/, '').split('-');
+    const start = parseInt(parts[0], 10);
+    const end = parts[1] ? parseInt(parts[1], 10) : Math.min(start + 10 * 1024 * 1024, fileSize - 1);
+    if (isNaN(start) || start >= fileSize) return res.status(416).end();
+    const chunkSize = (end - start) + 1;
+    const file = fs.createReadStream(filePath, { start, end });
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': chunkSize,
+      'Content-Type': ext === '.webm' ? 'video/webm' : 'video/mp4',
+    });
+    return file.pipe(res);
+  }
+  next();
+});
+
 app.use('/uploads', express.static(UPLOADS_DIR));
 
-const ALLOWED_VIDEO = new Set(['.mp4', '.webm', '.mov', '.m4v', '.ogg']);
-const ALLOWED_IMAGE = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
+
+const MAX_UPLOAD_BYTES = 35 * 1024 * 1024 * 1024; // 35 ГБ
+const MAX_SHORT_DURATION_SEC = 60;                // 1 минута для KolShorts
+const MAX_LONG_DURATION_SEC = 12 * 60 * 60;       // 12 часов (43200 сек) для длинных видео
+
+const ALLOWED_VIDEO = new Set(['.mp4', '.webm', '.mov', '.m4v', '.ogg', '.avi', '.mkv', '.3gp']);
+const ALLOWED_IMAGE = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif']);
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, UPLOADS_DIR),
   filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
+    const ext = path.extname(file.originalname || '').toLowerCase() || (file.fieldname === 'video' ? '.mp4' : '.jpg');
     cb(null, `${uuidv4()}${ext}`);
   }
 });
 
 const upload = multer({
   storage,
-  limits: { fileSize: 500 * 1024 * 1024 },
+  limits: { fileSize: MAX_UPLOAD_BYTES }, // до 35 ГБ
   fileFilter: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (file.fieldname === 'video' && !ALLOWED_VIDEO.has(ext)) {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const mime = (file.mimetype || '').toLowerCase();
+    if (file.fieldname === 'video') {
+      if (mime.startsWith('video/') || ALLOWED_VIDEO.has(ext) || !ext) return cb(null, true);
       return cb(new Error('Недопустимый формат видео'));
     }
-    if (['thumbnail', 'avatar', 'banner'].includes(file.fieldname) && !ALLOWED_IMAGE.has(ext)) {
+    if (['thumbnail', 'avatar', 'banner'].includes(file.fieldname)) {
+      if (mime.startsWith('image/') || ALLOWED_IMAGE.has(ext) || !ext) return cb(null, true);
       return cb(new Error('Недопустимый формат изображения'));
     }
     cb(null, true);
@@ -153,6 +188,7 @@ function initSystemAccounts() {
       banned: false,
       banReason: '',
       subscribers: [],
+      boostedSubscribers: 0,
       subscriptions: [],
       watchLater: [],
       history: [],
@@ -179,6 +215,7 @@ function initSystemAccounts() {
       banned: false,
       banReason: '',
       subscribers: [],
+      boostedSubscribers: 0,
       subscriptions: [],
       watchLater: [],
       history: [],
@@ -195,7 +232,20 @@ initSystemAccounts();
 function sanitizeUser(u) {
   if (!u) return null;
   const { passwordHash, ...safe } = u;
+  safe.boostedSubscribers = Number(u.boostedSubscribers || 0);
+  safe.totalSubscribers = (u.subscribers?.length || 0) + safe.boostedSubscribers;
   return safe;
+}
+
+function enrichVideo(v, db) {
+  const author = sanitizeUser(db.users.find(u => u.id === v.authorId));
+  const boostedLikes = Number(v.boostedLikes || 0);
+  return {
+    ...v,
+    boostedLikes,
+    totalLikes: (v.likes?.length || 0) + boostedLikes,
+    author
+  };
 }
 
 function authMiddleware(req, res, next) {
@@ -238,7 +288,7 @@ app.get('/api/system/status', (req, res) => {
   const totalViews = db.videos.reduce((s, v) => s + (v.views || 0), 0);
   res.json({
     ok: true,
-    version: '3.0.0',
+    version: '5.0.0',
     settings: db.settings,
     stats: {
       users: db.users.length,
@@ -250,7 +300,7 @@ app.get('/api/system/status', (req, res) => {
   });
 });
 
-// Глобальный поиск (видео + shorts + каналы) — исправлено!
+// Глобальный поиск (видео + shorts + каналы)
 app.get('/api/search', (req, res) => {
   const db = loadDB();
   const q = String(req.query.q || '').trim().toLowerCase();
@@ -263,7 +313,7 @@ app.get('/api/search', (req, res) => {
     .map(sanitizeUser);
 
   const allVideos = db.videos
-    .map(v => ({ ...v, author: sanitizeUser(db.users.find(u => u.id === v.authorId)) }))
+    .map(v => enrichVideo(v, db))
     .filter(v => v.author && !v.author.banned && (v.visibility || 'public') === 'public')
     .filter(v =>
       matchText(v.title) ||
@@ -310,6 +360,7 @@ app.post('/api/auth/register', (req, res) => {
     banned: false,
     banReason: '',
     subscribers: [],
+    boostedSubscribers: 0,
     subscriptions: [],
     watchLater: [],
     history: [],
@@ -379,10 +430,9 @@ app.get('/api/videos', (req, res) => {
   const db = loadDB();
   const { isShort, category, search, sort = 'mixed', authorId, tag } = req.query;
 
-  let list = db.videos.map(v => ({
-    ...v,
-    author: sanitizeUser(db.users.find(u => u.id === v.authorId))
-  })).filter(v => v.author && !v.author.banned && (v.visibility || 'public') === 'public');
+  let list = db.videos
+    .map(v => enrichVideo(v, db))
+    .filter(v => v.author && !v.author.banned && (v.visibility || 'public') === 'public');
 
   if (isShort === 'true') list = list.filter(v => v.isShort);
   else if (isShort === 'false') list = list.filter(v => !v.isShort);
@@ -405,53 +455,86 @@ app.get('/api/videos', (req, res) => {
 
   if (sort === 'views') list.sort((a, b) => b.views - a.views);
   else if (sort === 'new') list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  else if (sort === 'likes') list.sort((a, b) => (b.likes?.length || 0) - (a.likes?.length || 0));
+  else if (sort === 'likes') list.sort((a, b) => b.totalLikes - a.totalLikes);
   else list.sort(() => Math.random() - 0.5);
 
   res.json({ videos: list });
 });
 
-app.post('/api/videos/upload', authMiddleware, upload.fields([
-  { name: 'video', maxCount: 1 },
-  { name: 'thumbnail', maxCount: 1 }
-]), (req, res) => {
-  if (!req.files?.video?.[0]) return res.status(400).json({ error: 'Выберите видеофайл' });
-  const db = loadDB();
-  const tags = String(req.body.tags || '').split(',').map(t => t.trim().replace(/^#/, '')).filter(Boolean).slice(0, 10);
+// Исправленная загрузка видео с обработкой ошибок Multer
+app.post('/api/videos/upload', authMiddleware, (req, res) => {
+  const uploader = upload.fields([
+    { name: 'video', maxCount: 1 },
+    { name: 'thumbnail', maxCount: 1 }
+  ]);
 
-  const newVideo = {
-    id: uuidv4(),
-    authorId: req.user.id,
-    title: String(req.body.title || 'Без названия').trim().slice(0, 120),
-    description: String(req.body.description || '').trim().slice(0, 3000),
-    category: req.body.category || 'Развлечения',
-    tags,
-    visibility: req.body.visibility === 'unlisted' ? 'unlisted' : 'public',
-    isShort: req.body.isShort === 'true',
-    videoUrl: `/uploads/${req.files.video[0].filename}`,
-    thumbnailUrl: req.files?.thumbnail?.[0] ? `/uploads/${req.files.thumbnail[0].filename}` : '',
-    views: 0,
-    likes: [],
-    dislikes: [],
-    createdAt: new Date().toISOString()
-  };
+  uploader(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ error: err.message || 'Ошибка при загрузке файла' });
+    }
+    if (!req.files || !req.files.video || !req.files.video[0]) {
+      return res.status(400).json({ error: 'Выберите видеофайл для публикации' });
+    }
 
-  db.videos.push(newVideo);
-  const author = db.users.find(u => u.id === req.user.id);
-  (author?.subscribers || []).forEach(subId => {
-    db.notifications.push({
-      id: uuidv4(),
-      userId: subId,
-      fromName: author.channelName,
-      fromVerified: Boolean(author.verified),
-      text: `Опубликовано новое видео: «${newVideo.title}»`,
-      read: false,
-      createdAt: new Date().toISOString()
-    });
+    try {
+      const db = loadDB();
+      const tags = String(req.body.tags || '')
+        .split(',')
+        .map(t => t.trim().replace(/^#/, ''))
+        .filter(Boolean)
+        .slice(0, 10);
+
+            const isShort = req.body.isShort === 'true' || req.body.isShort === true;
+      const duration = Math.max(0, Number(req.body.duration) || 0);
+      if (isShort && duration > MAX_SHORT_DURATION_SEC) {
+        fs.unlink(req.files.video[0].path, () => {});
+        return res.status(400).json({ error: 'Максимальная длина KolShorts — 1 минута (60 сек).' });
+      }
+      if (!isShort && duration > MAX_LONG_DURATION_SEC) {
+        fs.unlink(req.files.video[0].path, () => {});
+        return res.status(400).json({ error: 'Максимальная длина длинного видео — 12 часов (43200 сек).' });
+      }
+
+      const newVideo = {
+        id: uuidv4(),
+        authorId: req.user.id,
+        title: String(req.body.title || 'Без названия').trim().slice(0, 120),
+        description: String(req.body.description || '').trim().slice(0, 3000),
+        category: req.body.category || 'Развлечения',
+        tags,
+        duration,
+        fileSize: req.files.video[0].size,
+        visibility: req.body.visibility === 'unlisted' ? 'unlisted' : 'public',
+        isShort: req.body.isShort === 'true' || req.body.isShort === true,
+        videoUrl: `/uploads/${req.files.video[0].filename}`,
+        thumbnailUrl: req.files.thumbnail?.[0] ? `/uploads/${req.files.thumbnail[0].filename}` : '',
+        views: 0,
+        likes: [],
+        boostedLikes: 0,
+        dislikes: [],
+        createdAt: new Date().toISOString()
+      };
+
+      db.videos.push(newVideo);
+      const author = db.users.find(u => u.id === req.user.id);
+      (author?.subscribers || []).forEach(subId => {
+        db.notifications.push({
+          id: uuidv4(),
+          userId: subId,
+          fromName: author.channelName,
+          fromVerified: Boolean(author.verified),
+          text: `Опубликовано новое видео: «${newVideo.title}»`,
+          read: false,
+          createdAt: new Date().toISOString()
+        });
+      });
+
+      saveDB(db);
+      return res.json({ video: enrichVideo(newVideo, db) });
+    } catch (e) {
+      return res.status(500).json({ error: 'Внутренняя ошибка при сохранении видео' });
+    }
   });
-
-  saveDB(db);
-  res.json({ video: newVideo });
 });
 
 app.get('/api/videos/:id', optionalAuth, (req, res) => {
@@ -469,7 +552,7 @@ app.get('/api/videos/:id', optionalAuth, (req, res) => {
     if (u) u.history = [video.id, ...u.history.filter(id => id !== video.id)].slice(0, 100);
   }
   saveDB(db);
-  res.json({ video: { ...video, author: sanitizeUser(author) } });
+  res.json({ video: enrichVideo(video, db) });
 });
 
 app.post('/api/videos/:id/react', authMiddleware, (req, res) => {
@@ -495,7 +578,8 @@ app.post('/api/videos/:id/react', authMiddleware, (req, res) => {
     video.dislikes = video.dislikes.includes(uid) ? video.dislikes.filter(id => id !== uid) : [...video.dislikes, uid];
   }
   saveDB(db);
-  res.json({ likes: video.likes, dislikes: video.dislikes });
+  const totalLikes = (video.likes?.length || 0) + Number(video.boostedLikes || 0);
+  res.json({ likes: video.likes, dislikes: video.dislikes, totalLikes });
 });
 
 app.post('/api/videos/:id/watch-later', authMiddleware, (req, res) => {
@@ -529,7 +613,44 @@ app.post('/api/playlists/:id/toggle-video', authMiddleware, (req, res) => {
   res.json({ added, playlist: pl });
 });
 
-// ==================== КОММЕНТАРИИ (ЛАЙКИ, ОТВЕТЫ, СЕРДЕЧКИ, ЗАКРЕП) ====================
+// ==================== НАКРУТКА ДЛЯ KOLOMIN STUDIO ====================
+
+app.post('/api/admin/boost', authMiddleware, superAdminOnly, (req, res) => {
+  const { channelId, subscribers, videoId, likes, views } = req.body;
+  const db = loadDB();
+
+  let updatedChannel = null;
+  let updatedVideo = null;
+
+  if (channelId) {
+    const ch = db.users.find(u => u.id === channelId);
+    if (ch) {
+      if (subscribers !== undefined && subscribers !== '') {
+        ch.boostedSubscribers = Math.max(0, Number(subscribers) || 0);
+      }
+      updatedChannel = sanitizeUser(ch);
+    }
+  }
+
+  if (videoId) {
+    const vid = db.videos.find(v => v.id === videoId);
+    if (vid) {
+      if (likes !== undefined && likes !== '') {
+        vid.boostedLikes = Math.max(0, Number(likes) || 0);
+      }
+      if (views !== undefined && views !== '') {
+        vid.views = Math.max(0, Number(views) || 0);
+      }
+      updatedVideo = enrichVideo(vid, db);
+    }
+  }
+
+  addAudit(db, req.user.id, 'boost_stats', JSON.stringify({ channelId, subscribers, videoId, likes, views }));
+  saveDB(db);
+  res.json({ ok: true, channel: updatedChannel, video: updatedVideo });
+});
+
+// ==================== КОММЕНТАРИИ ====================
 
 app.get('/api/videos/:id/comments', (req, res) => {
   const db = loadDB();
@@ -620,8 +741,12 @@ app.get('/api/channels/:idOrUsername', (req, res) => {
   const param = String(req.params.idOrUsername).replace(/^@/, '').toLowerCase();
   const channel = db.users.find(u => u.id === req.params.idOrUsername || u.username === param);
   if (!channel) return res.status(404).json({ error: 'Канал не найден' });
-  const videos = db.videos.filter(v => v.authorId === channel.id && !v.isShort && (v.visibility || 'public') === 'public');
-  const shorts = db.videos.filter(v => v.authorId === channel.id && v.isShort && (v.visibility || 'public') === 'public');
+  const videos = db.videos
+    .filter(v => v.authorId === channel.id && !v.isShort && (v.visibility || 'public') === 'public')
+    .map(v => enrichVideo(v, db));
+  const shorts = db.videos
+    .filter(v => v.authorId === channel.id && v.isShort && (v.visibility || 'public') === 'public')
+    .map(v => enrichVideo(v, db));
   const totalViews = [...videos, ...shorts].reduce((s, v) => s + v.views, 0);
   res.json({ channel: sanitizeUser(channel), videos, shorts, totalViews });
 });
@@ -630,7 +755,7 @@ app.post('/api/channels/:id/subscribe', authMiddleware, (req, res) => {
   const db = loadDB();
   const target = db.users.find(u => u.id === req.params.id);
   const current = db.users.find(u => u.id === req.user.id);
-  if (!target || target.id === current.id) return res.status(400).json({ error: 'Невозможно подписаться' });
+  if (!target || target.id === current.id) return res.status(400).json({ error: 'Невозможно подписаться на свой канал' });
 
   let subscribed = false;
   if (current.subscriptions.includes(target.id)) {
@@ -642,26 +767,28 @@ app.post('/api/channels/:id/subscribe', authMiddleware, (req, res) => {
     subscribed = true;
   }
   saveDB(db);
-  res.json({ subscribed, subscribersCount: target.subscribers.length });
+  const totalSubscribers = target.subscribers.length + Number(target.boostedSubscribers || 0);
+  res.json({ subscribed, subscribersCount: totalSubscribers });
 });
 
-// Донат / Спонсорство только по секретному паролю
+// Донат / Спонсорство канала только по секретному паролю
 app.post('/api/channels/:id/sponsor', authMiddleware, (req, res) => {
-  const { amount, secretPassword } = req.body;
+  const { amount, comment, secretPassword } = req.body;
   if (String(secretPassword || '').trim() !== DONATE_SECRET_KEY) {
-    return res.status(403).json({ error: 'Неверный секретный код для отправки доната' });
+    return res.status(403).json({ error: 'Неверный секретный пароль для отправки доната' });
   }
   const sum = Math.max(10, Number(amount) || 100);
   const db = loadDB();
   const target = db.users.find(u => u.id === req.params.id);
   if (!target) return res.status(404).json({ error: 'Канал не найден' });
   target.balance = Number((target.balance + sum).toFixed(2));
+  const msg = String(comment || '').trim();
   db.notifications.push({
     id: uuidv4(),
     userId: target.id,
     fromName: req.user.channelName,
     fromVerified: Boolean(req.user.verified),
-    text: `Отправлен донат ${sum} ₽ вашему каналу!`,
+    text: `💎 Отправлен донат ${sum} ₽${msg ? `: «${msg.slice(0, 120)}»` : '!'}`,
     read: false,
     createdAt: new Date().toISOString()
   });
@@ -690,15 +817,15 @@ app.get('/api/library', authMiddleware, (req, res) => {
   const mapVideos = ids => ids.map(id => {
     const v = db.videos.find(x => x.id === id);
     if (!v) return null;
-    return { ...v, author: sanitizeUser(db.users.find(a => a.id === v.authorId)) };
+    return enrichVideo(v, db);
   }).filter(Boolean);
 
   res.json({
     history: mapVideos(u.history),
     watchLater: mapVideos(u.watchLater),
     likedVideos: mapVideos(u.likedVideos || []),
-    subscriptionsVideos: db.videos.filter(v => u.subscriptions.includes(v.authorId)).map(v => ({ ...v, author: sanitizeUser(db.users.find(a => a.id === v.authorId)) })),
-    myVideos: db.videos.filter(v => v.authorId === u.id).map(v => ({ ...v, author: sanitizeUser(u) })),
+    subscriptionsVideos: db.videos.filter(v => u.subscriptions.includes(v.authorId)).map(v => enrichVideo(v, db)),
+    myVideos: db.videos.filter(v => v.authorId === u.id).map(v => enrichVideo(v, db)),
     playlists: db.playlists.filter(p => p.ownerId === u.id)
   });
 });
@@ -799,7 +926,7 @@ app.get('/api/admin/dashboard', authMiddleware, superAdminOnly, (req, res) => {
   const db = loadDB();
   res.json({
     users: db.users.map(sanitizeUser),
-    videos: db.videos,
+    videos: db.videos.map(v => enrichVideo(v, db)),
     comments: db.comments,
     verifications: db.verifications,
     reports: db.reports,
@@ -934,7 +1061,7 @@ io.on('connection', (socket) => {
   socket.on('webrtc-ice', ({ targetId, candidate }) => io.to(targetId).emit('webrtc-ice', { senderId: socket.id, candidate }));
 
   socket.on('stream-chat-message', ({ streamId, token, text, donateAmount, donateSecret }) => {
-    if (!text || !token) return;
+    if (!token) return;
     let sender = null;
     const db = loadDB();
     try {
@@ -944,9 +1071,12 @@ io.on('connection', (socket) => {
     if (!sender || sender.banned) return;
 
     let amount = Math.max(0, Number(donateAmount) || 0);
+    const cleanText = String(text || '').trim().slice(0, 500);
+    if (amount === 0 && !cleanText) return;
+
     if (amount > 0) {
       if (String(donateSecret || '').trim() !== DONATE_SECRET_KEY) {
-        socket.emit('chat-error', { error: 'Неверный секретный код для доната' });
+        socket.emit('chat-error', { error: 'Неверный секретный пароль для отправки доната' });
         return;
       }
       const stream = db.streams.find(s => s.id === streamId);
@@ -959,11 +1089,10 @@ io.on('connection', (socket) => {
       }
     }
 
-    // Отправляем свежие данные отправителя (включая актуальный статус verified для галочки в чате)
     io.to(`stream_${streamId}`).emit('stream-chat-message', {
       id: uuidv4(),
       user: sanitizeUser(sender),
-      text: String(text).trim().slice(0, 500),
+      text: cleanText,
       donateAmount: amount,
       createdAt: new Date().toISOString()
     });
@@ -988,6 +1117,10 @@ io.on('connection', (socket) => {
   });
 });
 
+server.timeout = 0;
+server.keepAliveTimeout = 0;
+server.headersTimeout = 0;
+
 server.listen(PORT, () => {
-  console.log(`KolTube Pro 2026 v3.0 by Kolomin Studio запущен на http://localhost:${PORT}`);
+  console.log(`KolTube Pro 2026 v4.0 by Kolomin Studio запущен на http://localhost:${PORT}`);
 });
