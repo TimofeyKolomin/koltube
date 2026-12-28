@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="ru" data-theme="dark">
+<html lang="ru" dir="ltr" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KolTube Pro — by Kolomin Studio</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>KolTube Pro 2026 — by Kolomin Studio</title>
   <link rel="stylesheet" href="style.css" />
 </head>
-<body>
+<body dir="ltr">
   <div id="announcement-bar" class="announcement-bar hidden"></div>
 
   <header class="topbar">
@@ -15,24 +15,34 @@
       <div class="brand" onclick="navigate('home')">
         <div class="brand-logo">▶</div>
         <div class="brand-text">
-          <span class="brand-title">KolTube <small class="pro-tag">PRO</small></span>
+          <span class="brand-title">KolTube <small class="pro-tag">2026</small></span>
           <span class="brand-sub">by Kolomin Studio</span>
         </div>
       </div>
     </div>
 
-    <form id="search-form" class="search-box">
-      <input type="text" id="search-input" placeholder="Поиск видео, тегов и каналов (/)" />
-      <button type="submit">🔍</button>
+    <form id="search-form" class="search-box" onsubmit="handleSearchSubmit(event)">
+      <input type="search" id="search-input" dir="ltr" autocomplete="off" placeholder="Поиск видео, Shorts и каналов..." />
+      <button type="submit" aria-label="Найти">🔍</button>
     </form>
 
     <div class="topbar-right">
+      <button id="mobile-search-btn" class="icon-btn mobile-only" onclick="toggleMobileSearch()" title="Поиск">🔍</button>
       <button id="theme-toggle" class="icon-btn" title="Сменить тему">🌓</button>
       <button id="create-btn" class="pill-btn primary-btn" onclick="openUploadModal()">+ Создать</button>
       <button id="notif-btn" class="icon-btn hidden" onclick="toggleNotifications()">🔔<span id="notif-badge" class="badge hidden">0</span></button>
       <div id="auth-controls"></div>
     </div>
   </header>
+
+  <!-- Выдвижная строка поиска для мобильных устройств -->
+  <div id="mobile-search-bar" class="mobile-search-bar hidden">
+    <form onsubmit="handleMobileSearchSubmit(event)" style="display:flex; width:100%; gap:8px;">
+      <input type="search" id="mobile-search-input" dir="ltr" autocomplete="off" placeholder="Введите запрос для поиска..." />
+      <button type="submit" class="primary-btn">Найти</button>
+      <button type="button" class="secondary-btn" onclick="toggleMobileSearch()">✕</button>
+    </form>
+  </div>
 
   <div id="notif-dropdown" class="dropdown hidden">
     <div class="dropdown-header">
@@ -85,7 +95,6 @@
     <button class="bottom-nav-item" onclick="navigate('studio')">🎬<span>Студия</span></button>
   </nav>
 
-  <!-- Toast контейнер -->
   <div id="toast-container" class="toast-container"></div>
 
   <!-- Авторизация -->
@@ -97,14 +106,14 @@
         <button id="tab-register" class="tab-btn" onclick="switchAuthTab('register')">Регистрация</button>
       </div>
       <form id="login-form" onsubmit="handleLogin(event)">
-        <input type="text" id="login-username" placeholder="Логин (@username)" required />
-        <input type="password" id="login-password" placeholder="Пароль" required />
+        <input type="text" id="login-username" dir="ltr" placeholder="Логин (@username)" required />
+        <input type="password" id="login-password" dir="ltr" placeholder="Пароль" required />
         <button type="submit" class="primary-btn full-width">Войти в KolTube</button>
       </form>
       <form id="register-form" class="hidden" onsubmit="handleRegister(event)">
-        <input type="text" id="reg-channel" placeholder="Название канала" required />
-        <input type="text" id="reg-username" placeholder="Логин (латиница, без @)" required />
-        <input type="password" id="reg-password" placeholder="Пароль (от 6 символов)" required />
+        <input type="text" id="reg-channel" dir="ltr" placeholder="Название канала" required />
+        <input type="text" id="reg-username" dir="ltr" placeholder="Логин (латиница, без @)" required />
+        <input type="password" id="reg-password" dir="ltr" placeholder="Пароль (от 6 символов)" required />
         <button type="submit" class="primary-btn full-width">Создать канал</button>
       </form>
     </div>
@@ -119,9 +128,9 @@
         <button id="tab-up-stream" class="tab-btn" onclick="switchUploadTab('stream')">Начать эфир</button>
       </div>
       <form id="upload-video-form" onsubmit="handleVideoUpload(event)">
-        <input type="text" id="up-title" placeholder="Название ролика" required />
-        <textarea id="up-desc" placeholder="Описание видео" rows="3"></textarea>
-        <input type="text" id="up-tags" placeholder="Теги через запятую (например: игры, обзор, 2026)" />
+        <input type="text" id="up-title" dir="ltr" placeholder="Название ролика" required />
+        <textarea id="up-desc" dir="ltr" placeholder="Описание видео" rows="3"></textarea>
+        <input type="text" id="up-tags" dir="ltr" placeholder="Теги через запятую (игры, обзор, 2026)" />
         <select id="up-category">
           <option value="Развлечения">Развлечения</option>
           <option value="Игры">Игры</option>
@@ -142,12 +151,27 @@
         <button type="submit" class="primary-btn full-width">Опубликовать</button>
       </form>
       <form id="start-stream-form" class="hidden" onsubmit="handleStartStream(event)">
-        <input type="text" id="stream-title" placeholder="Название прямой трансляции" required />
+        <input type="text" id="stream-title" dir="ltr" placeholder="Название прямой трансляции" required />
         <select id="stream-source">
           <option value="camera">Веб-камера + микрофон</option>
           <option value="screen">Захват экрана + звук</option>
         </select>
         <button type="submit" class="primary-btn full-width danger-bg">🔴 Запустить прямой эфир</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модальное окно доната с секретным паролем (пароль не показывается) -->
+  <div id="donate-modal" class="modal hidden">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('donate-modal')">✕</button>
+      <h3>💎 Поддержать автора</h3>
+      <p id="donate-channel-label" class="muted-text" style="margin:6px 0 12px;"></p>
+      <form onsubmit="submitChannelDonate(event)">
+        <input type="hidden" id="donate-channel-id" />
+        <input type="number" id="donate-amount" dir="ltr" placeholder="Сумма доната (₽)" min="10" value="100" required />
+        <input type="password" id="donate-secret" dir="ltr" placeholder="Введите секретный код доступа" required />
+        <button type="submit" class="primary-btn full-width">Отправить донат</button>
       </form>
     </div>
   </div>
@@ -174,7 +198,7 @@
         <input type="hidden" id="report-type" />
         <input type="hidden" id="report-id" />
         <input type="hidden" id="report-title" />
-        <textarea id="report-reason" placeholder="Опишите причину жалобы..." rows="3" required></textarea>
+        <textarea id="report-reason" dir="ltr" placeholder="Опишите причину жалобы..." rows="3" required></textarea>
         <button type="submit" class="primary-btn full-width danger-bg">Отправить жалобу</button>
       </form>
     </div>
