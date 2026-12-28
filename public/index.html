@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KolTube Pro — by Kolomin Studio</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="announcement-bar" class="announcement-bar hidden"></div>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="menu-toggle" class="icon-btn" title="Меню (Alt+M)">☰</button>
+      <div class="brand" onclick="navigate('home')">
+        <div class="brand-logo">▶</div>
+        <div class="brand-text">
+          <span class="brand-title">KolTube <small class="pro-tag">PRO</small></span>
+          <span class="brand-sub">by Kolomin Studio</span>
+        </div>
+      </div>
+    </div>
+
+    <form id="search-form" class="search-box">
+      <input type="text" id="search-input" placeholder="Поиск видео, тегов и каналов (/)" />
+      <button type="submit">🔍</button>
+    </form>
+
+    <div class="topbar-right">
+      <button id="theme-toggle" class="icon-btn" title="Сменить тему">🌓</button>
+      <button id="create-btn" class="pill-btn primary-btn" onclick="openUploadModal()">+ Создать</button>
+      <button id="notif-btn" class="icon-btn hidden" onclick="toggleNotifications()">🔔<span id="notif-badge" class="badge hidden">0</span></button>
+      <div id="auth-controls"></div>
+    </div>
+  </header>
+
+  <div id="notif-dropdown" class="dropdown hidden">
+    <div class="dropdown-header">
+      <strong>Уведомления</strong>
+      <div style="display:flex; gap:8px;">
+        <button class="text-btn" onclick="markNotificationsRead()">Прочитать</button>
+        <button class="text-btn" onclick="clearNotifications()">Очистить</button>
+      </div>
+    </div>
+    <div id="notif-list"></div>
+  </div>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar">
+      <nav class="nav-group">
+        <button class="nav-item active" data-route="home" onclick="navigate('home')">🏠 <span>Главная</span></button>
+        <button class="nav-item" data-route="trending" onclick="navigate('trending')">🔥 <span>В тренде</span></button>
+        <button class="nav-item" data-route="shorts" onclick="navigate('shorts')">⚡ <span>KolShorts</span></button>
+        <button class="nav-item" data-route="live" onclick="navigate('live')">📡 <span>Прямые эфиры</span></button>
+        <button class="nav-item" data-route="subscriptions" onclick="navigate('subscriptions')">📺 <span>Подписки</span></button>
+      </nav>
+      <hr />
+      <nav class="nav-group">
+        <button class="nav-item" data-route="history" onclick="navigate('history')">🕒 <span>История</span></button>
+        <button class="nav-item" data-route="watch-later" onclick="navigate('watch-later')">⏱️ <span>Смотреть позже</span></button>
+        <button class="nav-item" data-route="liked" onclick="navigate('liked')">👍 <span>Понравившиеся</span></button>
+        <button class="nav-item" data-route="playlists" onclick="navigate('playlists')">📂 <span>Плейлисты</span></button>
+        <button class="nav-item" data-route="studio" onclick="navigate('studio')">🎬 <span>Творческая студия</span></button>
+      </nav>
+      <div id="admin-nav-section" class="hidden">
+        <hr />
+        <nav class="nav-group">
+          <button class="nav-item admin-link" data-route="admin" onclick="navigate('admin')">🛡️ <span>Админ-панель</span></button>
+        </nav>
+      </div>
+      <div class="sidebar-footer">
+        <div id="sys-stats" class="muted-text"></div>
+        <p style="margin-top:6px;">© 2026 KolTube Pro • Kolomin Studio</p>
+      </div>
+    </aside>
+
+    <main id="main-content" class="main-content"></main>
+  </div>
+
+  <nav class="bottom-nav">
+    <button class="bottom-nav-item" onclick="navigate('home')">🏠<span>Главная</span></button>
+    <button class="bottom-nav-item" onclick="navigate('shorts')">⚡<span>Shorts</span></button>
+    <button class="bottom-nav-item" onclick="openUploadModal()">➕<span>Создать</span></button>
+    <button class="bottom-nav-item" onclick="navigate('live')">📡<span>Эфиры</span></button>
+    <button class="bottom-nav-item" onclick="navigate('studio')">🎬<span>Студия</span></button>
+  </nav>
+
+  <!-- Toast контейнер -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Авторизация -->
+  <div id="auth-modal" class="modal hidden">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('auth-modal')">✕</button>
+      <div class="modal-tabs">
+        <button id="tab-login" class="tab-btn active" onclick="switchAuthTab('login')">Вход</button>
+        <button id="tab-register" class="tab-btn" onclick="switchAuthTab('register')">Регистрация</button>
+      </div>
+      <form id="login-form" onsubmit="handleLogin(event)">
+        <input type="text" id="login-username" placeholder="Логин (@username)" required />
+        <input type="password" id="login-password" placeholder="Пароль" required />
+        <button type="submit" class="primary-btn full-width">Войти в KolTube</button>
+      </form>
+      <form id="register-form" class="hidden" onsubmit="handleRegister(event)">
+        <input type="text" id="reg-channel" placeholder="Название канала" required />
+        <input type="text" id="reg-username" placeholder="Логин (латиница, без @)" required />
+        <input type="password" id="reg-password" placeholder="Пароль (от 6 символов)" required />
+        <button type="submit" class="primary-btn full-width">Создать канал</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Загрузка / Стрим -->
+  <div id="upload-modal" class="modal hidden">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('upload-modal')">✕</button>
+      <div class="modal-tabs">
+        <button id="tab-up-video" class="tab-btn active" onclick="switchUploadTab('video')">Загрузить видео</button>
+        <button id="tab-up-stream" class="tab-btn" onclick="switchUploadTab('stream')">Начать эфир</button>
+      </div>
+      <form id="upload-video-form" onsubmit="handleVideoUpload(event)">
+        <input type="text" id="up-title" placeholder="Название ролика" required />
+        <textarea id="up-desc" placeholder="Описание видео" rows="3"></textarea>
+        <input type="text" id="up-tags" placeholder="Теги через запятую (например: игры, обзор, 2026)" />
+        <select id="up-category">
+          <option value="Развлечения">Развлечения</option>
+          <option value="Игры">Игры</option>
+          <option value="Музыка">Музыка</option>
+          <option value="Технологии">Технологии</option>
+          <option value="Образование">Образование</option>
+        </select>
+        <select id="up-visibility">
+          <option value="public">Открытый доступ</option>
+          <option value="unlisted">По ссылке</option>
+        </select>
+        <label class="checkbox-label"><input type="checkbox" id="up-is-short" /> Вертикальный KolShorts (9:16)</label>
+        <label class="file-label">Видеофайл: <input type="file" id="up-video-file" accept="video/*" required /></label>
+        <label class="file-label">Обложка: <input type="file" id="up-thumb-file" accept="image/*" /></label>
+        <div id="upload-progress-wrap" class="progress-wrap hidden">
+          <div id="upload-progress-bar" class="progress-bar"></div>
+        </div>
+        <button type="submit" class="primary-btn full-width">Опубликовать</button>
+      </form>
+      <form id="start-stream-form" class="hidden" onsubmit="handleStartStream(event)">
+        <input type="text" id="stream-title" placeholder="Название прямой трансляции" required />
+        <select id="stream-source">
+          <option value="camera">Веб-камера + микрофон</option>
+          <option value="screen">Захват экрана + звук</option>
+        </select>
+        <button type="submit" class="primary-btn full-width danger-bg">🔴 Запустить прямой эфир</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Серая галочка -->
+  <div id="verified-modal" class="modal hidden">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('verified-modal')">✕</button>
+      <h3>Подтверждённый канал</h3>
+      <p style="margin-top:12px; line-height:1.5;">
+        Подтверждённый канал. Этот канал прошёл проверку KolTube (Kolomin Studio) и принадлежит известному автору, бренду или компании.
+      </p>
+      <button class="primary-btn full-width" style="margin-top:16px;" onclick="closeModal('verified-modal')">Понятно</button>
+    </div>
+  </div>
+
+  <!-- Жалоба -->
+  <div id="report-modal" class="modal hidden">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('report-modal')">✕</button>
+      <h3>Пожаловаться</h3>
+      <p id="report-target-label" class="muted-text" style="margin:8px 0;"></p>
+      <form onsubmit="submitReport(event)">
+        <input type="hidden" id="report-type" />
+        <input type="hidden" id="report-id" />
+        <input type="hidden" id="report-title" />
+        <textarea id="report-reason" placeholder="Опишите причину жалобы..." rows="3" required></textarea>
+        <button type="submit" class="primary-btn full-width danger-bg">Отправить жалобу</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
